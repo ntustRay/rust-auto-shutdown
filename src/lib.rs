@@ -6,6 +6,7 @@ pub mod shutdown;
 
 pub const MAX_MINUTES: u64 = 7 * 24 * 60;
 pub const REMINDER_LEAD: Duration = Duration::from_secs(5 * 60);
+pub const MINIMUM_NOTICE: Duration = Duration::from_secs(30);
 
 pub fn parse_minutes(input: &str) -> Result<Duration, String> {
     let value = input.trim();
@@ -61,6 +62,34 @@ struct Countdown {
     started: Instant,
     duration: Duration,
     mode: Mode,
+    snooze_until: Option<Instant>,
+}
+
+impl Countdown {
+    fn remaining(&self, now: Instant) -> Duration {
+        self.duration
+            .saturating_sub(now.saturating_duration_since(self.started))
+    }
+
+    fn snooze_cooldown(&self, now: Instant) -> Duration {
+        self.snooze_until
+            .map_or(Duration::ZERO, |until| until.saturating_duration_since(now))
+    }
+
+    fn extend(&mut self, now: Instant, additional: Duration) -> Result<Duration, String> {
+        if additional.is_zero() {
+            return Err("延長時間必須大於零。".into());
+        }
+        let extended = self
+            .remaining(now)
+            .checked_add(additional)
+            .filter(|duration| *duration <= Duration::from_secs(MAX_MINUTES * 60))
+            .ok_or("延長後的剩餘時間不得超過 7 天。")?;
+        now.checked_add(extended).ok_or("延長時間超出系統範圍。")?;
+        self.started = now;
+        self.duration = extended;
+        Ok(extended)
+    }
 }
 
 #[derive(Default)]
@@ -80,6 +109,7 @@ impl Timer {
             started: now,
             duration,
             mode,
+            snooze_until: None,
         });
         Ok(())
     }
@@ -89,33 +119,45 @@ impl Timer {
     }
 
     pub fn remaining(&self, now: Instant) -> Option<Duration> {
-        self.countdown.as_ref().map(|c| {
-            c.duration
-                .saturating_sub(now.saturating_duration_since(c.started))
-        })
+        self.countdown
+            .as_ref()
+            .map(|countdown| countdown.remaining(now))
     }
 
     /// 延後目前這次倒數；若已到期但尚未執行，從現在開始給完整延長時間。
     pub fn extend(&mut self, now: Instant, additional: Duration) -> Result<Duration, String> {
-        if additional.is_zero() {
+        self.countdown
+            .as_mut()
+            .ok_or("沒有正在執行的倒數。")?
+            .extend(now, additional)
+    }
+
+    /// 從操作時起等待完整的延後時間，並在重新開放後至少保留 30 秒。
+    pub fn snooze(&mut self, now: Instant, delay: Duration) -> Result<Duration, String> {
+        if delay.is_zero() {
             return Err("延長時間必須大於零。".into());
         }
-        let remaining = self.remaining(now).ok_or("沒有正在執行的倒數。")?;
-        let extended = remaining
-            .checked_add(additional)
-            .filter(|duration| *duration <= Duration::from_secs(MAX_MINUTES * 60))
-            .ok_or("延長後的剩餘時間不得超過 7 天。")?;
-        now.checked_add(extended).ok_or("延長時間超出系統範圍。")?;
-        // 完成所有檢查後才修改，不讓失敗的操作改變原有到期時間或模式。
         let countdown = self.countdown.as_mut().ok_or("沒有正在執行的倒數。")?;
-        countdown.started = now;
-        countdown.duration = extended;
+        if !countdown.snooze_cooldown(now).is_zero() {
+            return Err("延後時間尚未結束。".into());
+        }
+        let grace = MINIMUM_NOTICE.saturating_sub(countdown.remaining(now));
+        let additional = delay.checked_add(grace).ok_or("延長時間超出系統範圍。")?;
+        let extended = countdown.extend(now, additional)?;
+        countdown.snooze_until = Some(now + delay);
         Ok(extended)
+    }
+
+    pub fn snooze_cooldown(&self, now: Instant) -> Duration {
+        self.countdown
+            .as_ref()
+            .map_or(Duration::ZERO, |countdown| countdown.snooze_cooldown(now))
     }
 
     pub fn should_remind(&self, now: Instant) -> bool {
         self.remaining(now)
             .is_some_and(|remaining| remaining <= REMINDER_LEAD)
+            && self.snooze_cooldown(now).is_zero()
     }
 
     pub fn cancel(&mut self) -> bool {
@@ -357,6 +399,68 @@ mod tests {
             timer.poll(now + Duration::from_secs(2700), || Ok(())),
             Some(Ok(Mode::Shutdown))
         );
+    }
+
+    #[test]
+    fn snooze_locks_both_delays_until_the_selected_duration_has_elapsed() {
+        for (first_minutes, second_minutes) in [(10, 30), (30, 10)] {
+            let now = Instant::now();
+            let clicked = now + Duration::from_secs(120);
+            let first = Duration::from_secs(first_minutes * 60);
+            let second = Duration::from_secs(second_minutes * 60);
+            let mut timer = Timer::default();
+            timer.start(now, REMINDER_LEAD, Mode::Simulation).unwrap();
+            let original_remaining = timer.remaining(clicked).unwrap();
+            assert_eq!(timer.snooze(clicked, first), Ok(original_remaining + first));
+            assert_eq!(timer.snooze_cooldown(clicked), first);
+            let reopen = clicked + first;
+            let just_before = reopen - Duration::from_millis(1);
+            assert!(!timer.should_remind(just_before));
+            for delay in [first, second] {
+                assert!(timer.snooze(just_before, delay).is_err());
+            }
+            assert_eq!(timer.remaining(reopen), Some(original_remaining));
+            assert_eq!(timer.snooze_cooldown(reopen), Duration::ZERO);
+            assert!(timer.should_remind(reopen));
+            assert_eq!(
+                timer.snooze(reopen, second),
+                Ok(original_remaining + second)
+            );
+            assert_eq!(timer.snooze_cooldown(reopen), second);
+        }
+    }
+
+    #[test]
+    fn late_snooze_leaves_time_to_act_after_unlock() {
+        let now = Instant::now();
+        let mut timer = Timer::default();
+        timer.start(now, REMINDER_LEAD, Mode::Simulation).unwrap();
+        let clicked = now + REMINDER_LEAD - Duration::from_secs(1);
+        let delay = Duration::from_secs(600);
+        assert_eq!(timer.snooze(clicked, delay), Ok(delay + MINIMUM_NOTICE));
+        let reopen = clicked + delay;
+        assert!(timer.poll(reopen, || panic!("locked countdown")).is_none());
+        assert_eq!(timer.remaining(reopen), Some(MINIMUM_NOTICE));
+        assert!(timer.should_remind(reopen));
+        assert_eq!(
+            timer.poll(reopen + MINIMUM_NOTICE, || panic!("real shutdown")),
+            Some(Ok(Mode::Simulation))
+        );
+    }
+
+    #[test]
+    fn cancelling_a_snooze_clears_the_lock_for_the_next_countdown() {
+        let now = Instant::now();
+        let mut timer = Timer::default();
+        timer.start(now, REMINDER_LEAD, Mode::Simulation).unwrap();
+        assert!(timer.snooze(now, Duration::MAX).is_err());
+        assert_eq!(timer.remaining(now), Some(REMINDER_LEAD));
+        assert_eq!(timer.snooze_cooldown(now), Duration::ZERO);
+        timer.snooze(now, Duration::from_secs(600)).unwrap();
+        assert!(timer.cancel());
+        timer.start(now, REMINDER_LEAD, Mode::Simulation).unwrap();
+        assert_eq!(timer.snooze_cooldown(now), Duration::ZERO);
+        assert!(timer.snooze(now, Duration::from_secs(1800)).is_ok());
     }
 
     #[test]

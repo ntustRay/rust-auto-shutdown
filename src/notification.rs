@@ -1,7 +1,8 @@
 use chrono::{DateTime, Local};
 use eframe::egui::{self, Color32, RichText, Stroke};
 use rust_auto_shutdown::{
-    Mode, REMINDER_LEAD, Timer, format_remaining, schedule::ScheduledReminder, shutdown,
+    MINIMUM_NOTICE, Mode, REMINDER_LEAD, Timer, format_remaining, schedule::ScheduledReminder,
+    shutdown,
 };
 use std::time::{Duration, Instant};
 
@@ -11,7 +12,6 @@ const MUTED: Color32 = Color32::from_rgb(97, 111, 133);
 const BACKGROUND: Color32 = Color32::from_rgb(242, 245, 250);
 const LINE: Color32 = Color32::from_rgb(220, 227, 238);
 const NAVY: Color32 = Color32::from_rgb(29, 47, 82);
-pub const MINIMUM_NOTICE: Duration = Duration::from_secs(30);
 #[cfg(windows)]
 const SYSTEM_NOTICE_ERROR: &str = "Windows 系統通知暫未送出，可在此視窗操作倒數。";
 
@@ -25,7 +25,7 @@ pub enum Action {
     Cancel,
 }
 
-/// 延後後保持普通視窗，進入最後五分鐘時才再次置頂。
+/// 延後後保持普通視窗，等到能再次延後時才重新提醒。
 #[derive(Default)]
 pub struct WindowState {
     pub opened: bool,
@@ -38,8 +38,8 @@ pub struct WindowState {
 }
 
 impl WindowState {
-    pub fn observe(&mut self, remaining: Duration) -> bool {
-        let urgent = remaining <= REMINDER_LEAD;
+    pub fn observe(&mut self, remaining: Duration, snooze_cooldown: Duration) -> bool {
+        let urgent = remaining <= REMINDER_LEAD && snooze_cooldown.is_zero();
         let entered = urgent && !self.urgent;
         self.opened |= urgent;
         self.urgent = urgent;
@@ -272,6 +272,7 @@ pub fn draw(
     target: DateTime<Local>,
     simulation: bool,
     feedback: &str,
+    snooze_cooldown: Duration,
 ) -> Option<Action> {
     if ctx.input(|i| i.viewport().close_requested()) {
         ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -332,26 +333,28 @@ pub fn draw(
                         );
                     });
                 });
-            ui.horizontal(|ui| {
-                let width = (ui.available_width() - 10.0) / 2.0;
-                for minutes in [10, 30] {
-                    if ui
-                        .add_sized(
-                            [width, 48.0],
-                            egui::Button::new(
-                                RichText::new(format!("延後 {minutes} 分鐘"))
-                                    .size(17.0)
-                                    .color(BLUE),
+            ui.add_enabled_ui(snooze_cooldown.is_zero(), |ui| {
+                ui.horizontal(|ui| {
+                    let width = (ui.available_width() - 10.0) / 2.0;
+                    for minutes in [10, 30] {
+                        if ui
+                            .add_sized(
+                                [width, 48.0],
+                                egui::Button::new(
+                                    RichText::new(format!("延後 {minutes} 分鐘"))
+                                        .size(17.0)
+                                        .color(BLUE),
+                                )
+                                .fill(Color32::WHITE)
+                                .stroke(Stroke::new(1.0_f32, LINE))
+                                .corner_radius(9),
                             )
-                            .fill(Color32::WHITE)
-                            .stroke(Stroke::new(1.0_f32, LINE))
-                            .corner_radius(9),
-                        )
-                        .clicked()
-                    {
-                        action = Some(Action::Extend(Duration::from_secs(minutes * 60)));
+                            .clicked()
+                        {
+                            action = Some(Action::Extend(Duration::from_secs(minutes * 60)));
+                        }
                     }
-                }
+                });
             });
             if ui
                 .add_sized(
@@ -367,6 +370,16 @@ pub fn draw(
                 .clicked()
             {
                 action = Some(Action::Cancel);
+            }
+            if !snooze_cooldown.is_zero() {
+                ui.label(
+                    RichText::new(format!(
+                        "還要等 {} 才能再次延後。",
+                        format_remaining(snooze_cooldown)
+                    ))
+                    .size(14.0)
+                    .color(MUTED),
+                );
             }
             ui.label(
                 RichText::new(
@@ -482,7 +495,8 @@ impl eframe::App for WeeklyNotification {
                 }
             }
         }
-        if self.state.observe(remaining) {
+        let snooze_cooldown = self.timer.snooze_cooldown(now);
+        if self.state.observe(remaining, snooze_cooldown) {
             request_attention(ctx);
         }
         self.state.announce(
@@ -497,6 +511,7 @@ impl eframe::App for WeeklyNotification {
             session.target,
             session.simulation,
             &self.feedback,
+            snooze_cooldown,
         );
         self.state.mark_shown(Instant::now());
         match action {
@@ -516,22 +531,26 @@ impl eframe::App for WeeklyNotification {
                 }
                 return;
             }
-            Some(Action::Extend(extra)) => match self.timer.extend(Instant::now(), extra) {
-                Ok(remaining) => {
-                    session.target =
-                        Local::now() + chrono::Duration::from_std(remaining).unwrap_or_default();
-                    self.feedback = format!(
-                        "已延後 {} 分鐘，本次預定 {}。",
-                        extra.as_secs() / 60,
-                        session.target.format("%H:%M")
-                    );
-                    self.state.observe(remaining);
-                    ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(
-                        egui::WindowLevel::Normal,
-                    ));
+            Some(Action::Extend(extra)) => {
+                let now = Instant::now();
+                match self.timer.snooze(now, extra) {
+                    Ok(remaining) => {
+                        session.target = Local::now()
+                            + chrono::Duration::from_std(remaining).unwrap_or_default();
+                        self.feedback = format!(
+                            "已延後 {} 分鐘，本次預定 {}。",
+                            extra.as_secs() / 60,
+                            session.target.format("%H:%M")
+                        );
+                        self.state
+                            .observe(remaining, self.timer.snooze_cooldown(now));
+                        ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(
+                            egui::WindowLevel::Normal,
+                        ));
+                    }
+                    Err(error) => self.feedback = error,
                 }
-                Err(error) => self.feedback = error,
-            },
+            }
             None => {}
         }
         if self.timer.remaining(Instant::now()) == Some(Duration::ZERO)
@@ -596,14 +615,16 @@ mod tests {
     #[test]
     fn reminder_reappears_after_each_extension_without_early_attention() {
         let mut state = WindowState::default();
-        assert!(!state.observe(Duration::from_secs(301)));
+        assert!(!state.observe(Duration::from_secs(301), Duration::ZERO));
         assert!(!state.opened);
-        assert!(state.observe(Duration::from_secs(300)));
-        assert!(!state.observe(Duration::from_secs(299)));
-        assert!(!state.observe(Duration::from_secs(899)));
+        assert!(state.observe(REMINDER_LEAD, Duration::ZERO));
+        assert!(!state.observe(Duration::from_secs(299), Duration::ZERO));
+        assert!(!state.observe(Duration::from_secs(899), Duration::from_secs(600)));
         assert!(state.opened);
         assert!(!state.urgent);
-        assert!(state.observe(Duration::from_secs(300)));
+        assert!(!state.observe(REMINDER_LEAD, Duration::from_secs(1)));
+        assert!(state.observe(Duration::from_secs(299), Duration::ZERO));
+        assert!(!state.observe(Duration::from_secs(298), Duration::ZERO));
     }
 
     #[test]
@@ -632,7 +653,7 @@ mod tests {
             .events
             .push(egui::ViewportEvent::Close);
         let output = ctx.run(input, |ctx| {
-            assert!(draw(ctx, REMINDER_LEAD, Local::now(), true, "").is_none());
+            assert!(draw(ctx, REMINDER_LEAD, Local::now(), true, "", Duration::ZERO).is_none());
         });
         assert!(
             output.viewport_output[&egui::ViewportId::ROOT]
@@ -648,16 +669,16 @@ mod tests {
         let mut timer = Timer::default();
         timer.start(now, duration, Mode::Simulation).unwrap();
         let mut state = WindowState::default();
-        assert!(!state.observe(timer.remaining(now).unwrap()));
+        assert!(!state.observe(timer.remaining(now).unwrap(), Duration::ZERO));
         let reminder_at = now + REMINDER_LEAD;
-        assert!(state.observe(timer.remaining(reminder_at).unwrap()));
+        assert!(state.observe(timer.remaining(reminder_at).unwrap(), Duration::ZERO));
         state.mark_shown(reminder_at);
 
         let ctx = egui::Context::default();
         crate::app::configure_theme(&ctx);
         let target = Local::now() + chrono::Duration::minutes(5);
         let render = |ctx: &egui::Context| {
-            assert!(draw(ctx, REMINDER_LEAD, target, true, "").is_none());
+            assert!(draw(ctx, REMINDER_LEAD, target, true, "", Duration::ZERO).is_none());
         };
         let _ = ctx.run(input(1.0, 0, Vec::new()), render);
         let output = ctx.run(input(1.0, 1, Vec::new()), render);
@@ -785,6 +806,63 @@ mod tests {
             && text.clip.expand(tolerance).contains_rect(text.bounds)
     }
 
+    #[test]
+    fn snooze_cooldown_blocks_both_buttons_and_keeps_cancel_available() {
+        let target = Local::now() + chrono::Duration::minutes(5);
+        let remaining = REMINDER_LEAD;
+        let locked = Duration::from_secs(1);
+        for (label, cooldown, extension_minutes) in [
+            ("延後 10 分鐘", locked, None),
+            ("延後 30 分鐘", locked, None),
+            ("取消本次關機", locked, None),
+            ("延後 10 分鐘", Duration::ZERO, Some(10)),
+            ("延後 30 分鐘", Duration::ZERO, Some(30)),
+        ] {
+            let ctx = egui::Context::default();
+            crate::app::configure_theme(&ctx);
+            let action = std::cell::Cell::new(None);
+            let render = |ctx: &egui::Context| {
+                action.set(draw(ctx, remaining, target, true, "", cooldown));
+            };
+            let _ = ctx.run(input(1.0, 0, Vec::new()), render);
+            let output = ctx.run(input(1.0, 1, Vec::new()), render);
+            let pos = painted_text(&output)
+                .into_iter()
+                .find(|text| text.value == label)
+                .expect("button must be visible")
+                .bounds
+                .center();
+            for (frame, pressed) in [(2, true), (3, false)] {
+                let _ = ctx.run(
+                    input(
+                        1.0,
+                        frame,
+                        vec![
+                            egui::Event::PointerMoved(pos),
+                            egui::Event::PointerButton {
+                                pos,
+                                button: egui::PointerButton::Primary,
+                                pressed,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                        ],
+                    ),
+                    render,
+                );
+            }
+            if label == "取消本次關機" {
+                assert!(matches!(action.get(), Some(Action::Cancel)));
+            } else if let Some(minutes) = extension_minutes {
+                assert!(matches!(
+                    action.get(),
+                    Some(Action::Extend(extra)) if extra == Duration::from_secs(minutes * 60)
+                ));
+            } else {
+                assert!(action.get().is_none(), "{label} responded during cooldown");
+            }
+        }
+    }
+
     // These are headless egui layout/paint checks at native pixel ratios, not OS DPI tests.
     #[test]
     fn notification_text_and_actions_fit_the_actual_painted_viewport_at_three_scales() {
@@ -792,14 +870,26 @@ mod tests {
             let ctx = egui::Context::default();
             crate::app::configure_theme(&ctx);
             let target = Local::now() + chrono::Duration::minutes(15);
-            for (case, simulation, feedback) in [
-                (0, true, ""),
-                (1, false, ""),
-                (2, true, "已延後 30 分鐘，本次預定 00:20。"),
-                (3, false, "延長後的剩餘時間不得超過 7 天。"),
+            for (case, simulation, feedback, cooldown) in [
+                (0, true, "", Duration::ZERO),
+                (1, false, "", Duration::ZERO),
+                (
+                    2,
+                    true,
+                    "已延後 30 分鐘，本次預定 00:20。",
+                    Duration::from_secs(599),
+                ),
+                (3, false, "延長後的剩餘時間不得超過 7 天。", Duration::ZERO),
             ] {
                 let render = |ctx: &egui::Context| {
-                    let _ = draw(ctx, Duration::from_secs(899), target, simulation, feedback);
+                    let _ = draw(
+                        ctx,
+                        Duration::from_secs(899),
+                        target,
+                        simulation,
+                        feedback,
+                        cooldown,
+                    );
                 };
                 let _ = ctx.run(input(scale, case * 2, Vec::new()), render);
                 let output = ctx.run(input(scale, case * 2 + 1, Vec::new()), render);
@@ -825,6 +915,12 @@ mod tests {
                 if !feedback.is_empty() {
                     assert!(texts.iter().any(|text| text.value == feedback));
                 }
+                assert_eq!(
+                    texts
+                        .iter()
+                        .any(|text| text.value == "還要等 00:09:59 才能再次延後。"),
+                    !cooldown.is_zero(),
+                );
             }
             #[cfg(windows)]
             if std::env::var_os("SystemRoot").is_some_and(|root| {

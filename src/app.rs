@@ -2,7 +2,7 @@ use crate::notification::{self, Action, WindowState};
 use chrono::{DateTime, Local};
 use eframe::egui::{self, Color32, FontFamily, FontId, RichText, Stroke, Vec2};
 use rust_auto_shutdown::{
-    Mode, Timer, format_remaining, next_time, parse_minutes,
+    MINIMUM_NOTICE, Mode, Timer, format_remaining, next_time, parse_minutes,
     schedule::{self, WeeklySchedule},
     shutdown,
 };
@@ -285,7 +285,7 @@ impl ShutdownApp {
         } else {
             Mode::Shutdown
         };
-        if duration < notification::MINIMUM_NOTICE {
+        if duration < MINIMUM_NOTICE {
             return Err("請至少預留 30 秒，讓關機通知有足夠的操作時間。".into());
         }
         self.timer.start(Instant::now(), duration, mode)?;
@@ -791,11 +791,13 @@ impl ShutdownApp {
             }
             return;
         }
-        let Some(remaining) = self.timer.remaining(Instant::now()) else {
+        let now = Instant::now();
+        let Some(remaining) = self.timer.remaining(now) else {
             self.reminder_window = WindowState::default();
             return;
         };
-        let attention = self.reminder_window.observe(remaining);
+        let snooze_cooldown = self.timer.snooze_cooldown(now);
+        let attention = self.reminder_window.observe(remaining, snooze_cooldown);
         if !self.reminder_window.opened {
             return;
         }
@@ -820,6 +822,7 @@ impl ShutdownApp {
                     target,
                     simulation,
                     &self.reminder_feedback,
+                    snooze_cooldown,
                 )
             },
         );
@@ -832,26 +835,30 @@ impl ShutdownApp {
                 self.notice = "已取消本次倒數。".into();
                 self.error = false;
             }
-            Some(Action::Extend(extra)) => match self.timer.extend(Instant::now(), extra) {
-                Ok(remaining) => {
-                    let target =
-                        Local::now() + chrono::Duration::from_std(remaining).unwrap_or_default();
-                    self.target = Some(target);
-                    self.reminder_window.observe(remaining);
-                    self.reminder_feedback = format!(
-                        "已延後 {} 分鐘，本次預定 {}。",
-                        extra.as_secs() / 60,
-                        target.format("%H:%M")
-                    );
-                    self.notice.clone_from(&self.reminder_feedback);
-                    self.error = false;
-                    ctx.send_viewport_cmd_to(
-                        notification::viewport_id(),
-                        egui::ViewportCommand::WindowLevel(egui::WindowLevel::Normal),
-                    );
+            Some(Action::Extend(extra)) => {
+                let now = Instant::now();
+                match self.timer.snooze(now, extra) {
+                    Ok(remaining) => {
+                        let target = Local::now()
+                            + chrono::Duration::from_std(remaining).unwrap_or_default();
+                        self.target = Some(target);
+                        self.reminder_window
+                            .observe(remaining, self.timer.snooze_cooldown(now));
+                        self.reminder_feedback = format!(
+                            "已延後 {} 分鐘，本次預定 {}。",
+                            extra.as_secs() / 60,
+                            target.format("%H:%M")
+                        );
+                        self.notice.clone_from(&self.reminder_feedback);
+                        self.error = false;
+                        ctx.send_viewport_cmd_to(
+                            notification::viewport_id(),
+                            egui::ViewportCommand::WindowLevel(egui::WindowLevel::Normal),
+                        );
+                    }
+                    Err(error) => self.reminder_feedback = error,
                 }
-                Err(error) => self.reminder_feedback = error,
-            },
+            }
             None => {}
         }
     }
