@@ -2,6 +2,7 @@
 
 mod app;
 mod notification;
+mod theme_tokens;
 use eframe::egui;
 use rust_auto_shutdown::schedule;
 
