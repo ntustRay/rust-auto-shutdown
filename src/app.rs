@@ -1,4 +1,5 @@
 use crate::notification::{self, Action, WindowState};
+use crate::theme_tokens::TOKENS;
 use chrono::{DateTime, Local};
 use eframe::egui::{self, Color32, FontFamily, FontId, RichText, Stroke, Vec2};
 use rust_auto_shutdown::{
@@ -67,12 +68,12 @@ fn card() -> egui::Frame {
     egui::Frame::new()
         .fill(Color32::WHITE)
         .corner_radius(16)
-        .inner_margin(24)
+        .inner_margin(TOKENS.layout.panel_padding_px)
         .stroke(Stroke::new(1.0_f32, LINE))
 }
 fn button(ui: &mut egui::Ui, label: &str, selected: bool, size: Vec2) -> egui::Response {
     ui.add_sized(
-        size,
+        egui::vec2(size.x, size.y.max(TOKENS.control.min_height_px)),
         egui::Button::new(text(
             label,
             16.0,
@@ -80,7 +81,7 @@ fn button(ui: &mut egui::Ui, label: &str, selected: bool, size: Vec2) -> egui::R
         ))
         .fill(if selected { BLUE } else { Color32::WHITE })
         .stroke(Stroke::new(1.0_f32, if selected { BLUE } else { LINE }))
-        .corner_radius(8),
+        .corner_radius(TOKENS.control.radius_px),
     )
 }
 fn caption(ui: &mut egui::Ui, value: &str) {
@@ -124,7 +125,7 @@ pub(crate) fn configure_theme(ctx: &egui::Context) {
     style
         .text_styles
         .insert(egui::TextStyle::Small, FontId::proportional(14.0));
-    style.spacing.item_spacing = egui::vec2(8.0, 8.0);
+    style.spacing.item_spacing = egui::Vec2::splat(TOKENS.layout.gap_px);
     style.spacing.button_padding = egui::vec2(14.0, 10.0);
     style.spacing.interact_size.y = 36.0;
     style.visuals.override_text_color = Some(INK);
@@ -803,6 +804,10 @@ impl ShutdownApp {
         }
         let target = self.target.unwrap_or_else(Local::now);
         let simulation = self.active_mode == Mode::Simulation;
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if attention {
+            notification::announce_desktop_reminder(target, simulation);
+        }
         self.reminder_window
             .announce(frame, target, simulation, &mut self.reminder_feedback);
         let action = ctx.show_viewport_immediate(
