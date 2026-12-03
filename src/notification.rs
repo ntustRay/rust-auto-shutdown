@@ -98,6 +98,68 @@ impl WindowState {
     }
 }
 
+// The notification service owns sound playback, including the user's sound and focus settings.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub fn announce_desktop_reminder(target: DateTime<Local>, simulation: bool) {
+    let title = if simulation {
+        "關機提醒 · 模擬模式"
+    } else {
+        "即將自動關機"
+    };
+    let body = format!("預定 {}，可在倒數視窗延後或取消。", target.format("%H:%M"));
+    let mut command = desktop_notice_command(title, &body);
+    // A missing or busy notification service must never delay the countdown UI.
+    let _ = std::thread::Builder::new()
+        .name("reminder-notice".into())
+        .spawn(move || {
+            let _ = command.output();
+        });
+}
+
+#[cfg(target_os = "macos")]
+fn desktop_notice_command(title: &str, body: &str) -> std::process::Command {
+    let mut command = std::process::Command::new("/usr/bin/osascript");
+    command.args([
+        "-e",
+        "on run argv",
+        "-e",
+        r#"display notification (item 2 of argv) with title (item 1 of argv) sound name "Glass""#,
+        "-e",
+        "end run",
+        title,
+        body,
+    ]);
+    command
+}
+
+#[cfg(target_os = "linux")]
+fn desktop_notice_command(title: &str, body: &str) -> std::process::Command {
+    let mut command = std::process::Command::new("/usr/bin/busctl");
+    command.args([
+        "--user",
+        "--timeout=3s",
+        "--",
+        "call",
+        "org.freedesktop.Notifications",
+        "/org/freedesktop/Notifications",
+        "org.freedesktop.Notifications",
+        "Notify",
+        "susssasa{sv}i",
+        crate::APP_NAME,
+        "0",
+        "dialog-information",
+        title,
+        body,
+        "0",
+        "1",
+        "sound-name",
+        "s",
+        "dialog-information",
+        "-1",
+    ]);
+    command
+}
+
 #[cfg(windows)]
 mod windows_notice {
     use chrono::{DateTime, Local};

@@ -803,6 +803,10 @@ impl ShutdownApp {
         }
         let target = self.target.unwrap_or_else(Local::now);
         let simulation = self.active_mode == Mode::Simulation;
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if attention {
+            notification::announce_desktop_reminder(target, simulation);
+        }
         self.reminder_window
             .announce(frame, target, simulation, &mut self.reminder_feedback);
         let action = ctx.show_viewport_immediate(

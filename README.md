@@ -20,7 +20,7 @@ A desktop shutdown timer for Windows, macOS, and Linux, with advance reminders, 
 
 ### 關機前通知
 
-進入最後五分鐘時，獨立倒數視窗會置頂，顯示預定時間與模擬／真實模式。單次倒數在五分鐘內時會立即顯示。Windows 同時送出系統通知。如果 Windows Shell 暫時無法接收，程式會在提醒階段重試。通知橫幅由 Windows 的通知與「勿擾」設定控制。macOS 和 Linux 使用應用程式的倒數視窗。Linux 原生 Wayland 由桌面環境決定是否支援置頂、縮小與還原。
+進入最後五分鐘時，獨立倒數視窗會置頂，顯示預定時間與模擬／真實模式。單次倒數在五分鐘內時會立即顯示。Windows 同時送出系統通知。如果 Windows Shell 暫時無法接收，程式會在提醒階段重試。通知橫幅由 Windows 的通知與「勿擾」設定控制。macOS 和 Linux 同時顯示倒數視窗並向桌面通知服務要求一次有聲提醒。macOS 透過系統內建的 AppleScript 通知，Linux 透過使用者 D-Bus 的 Freedesktop Notifications 服務。是否顯示橫幅、播放聲音取決於桌面環境、通知權限及勿擾設定。再次延後後，下次進入提醒階段才會再通知。Linux 原生 Wayland 由桌面環境決定是否支援置頂、縮小與還原。
 
 | 通知操作 | 結果 |
 | --- | --- |
