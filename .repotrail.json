@@ -1,0 +1,25 @@
+{
+  "publishWorkflow": true,
+  "annotations": [
+    {
+      "from": "src",
+      "to": "src",
+      "kind": "dispatch",
+      "label": "排程 worker 取得本次 session 後開啟每週提醒",
+      "evidence": {
+        "path": "src/main.rs",
+        "fragment": "Ok(Some(session)) => notification::run_weekly(session, immediate.is_some())"
+      }
+    },
+    {
+      "from": "src",
+      "to": "src",
+      "kind": "callback",
+      "label": "主視窗將平台關機操作傳給 Timer，由到期狀態決定是否執行",
+      "evidence": {
+        "path": "src/app.rs",
+        "fragment": "self.timer.poll(now, shutdown::execute)"
+      }
+    }
+  ]
+}

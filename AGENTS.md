@@ -10,3 +10,9 @@
 
 - 最低 Rust 1.88。跑 `cargo fmt --all -- --check`、`cargo clippy --all-targets --locked -- -D warnings`、`cargo test --locked` 和 `cargo build --release --locked`。
 - 影響平台行為的改動要回報實際驗證的系統與模式。CI 建置 Windows、Linux 與 macOS，桌面操作須另行驗證。[執行與限制](README.md)
+
+## 專案架構
+
+[專案架構與程式流程](agents/architecture/README.md) · [看板入口與驗證指令](project.json) · [待辦](TODO.md)
+
+修改跨模組流程後，使用已啟用 RepoTrail 的 CodeGraph 執行 `codegraph sync`，核對來源位置及 `.repotrail/workflow.json`。首次索引使用 `codegraph init --yes --local-only`。
