@@ -1,0 +1,47 @@
+{
+  "schema": "repotrail/workflow-v1",
+  "snapshotId": "fa58dbbc5231ed37949d016006f5b7f6e63c449e5c57c940776ab85b89a7b0fe",
+  "partial": false,
+  "totals": {
+    "modules": 2,
+    "connections": 0,
+    "annotations": 2
+  },
+  "modules": [
+    {
+      "id": ".github",
+      "label": ".github"
+    },
+    {
+      "id": "src",
+      "label": "src"
+    }
+  ],
+  "connections": [],
+  "annotations": [
+    {
+      "from": "src",
+      "to": "src",
+      "label": "排程 worker 取得本次 session 後開啟每週提醒",
+      "kind": "dispatch",
+      "state": "current",
+      "reason": "verified",
+      "evidence": {
+        "path": "src/main.rs",
+        "line": 33
+      }
+    },
+    {
+      "from": "src",
+      "to": "src",
+      "label": "主視窗將平台關機操作傳給 Timer，由到期狀態決定是否執行",
+      "kind": "callback",
+      "state": "current",
+      "reason": "verified",
+      "evidence": {
+        "path": "src/app.rs",
+        "line": 945
+      }
+    }
+  ]
+}

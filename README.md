@@ -123,3 +123,7 @@ cargo build --release --locked
 ```
 
 GitHub Actions 在 Windows x64、Linux x64、macOS Apple silicon 與 macOS Intel 執行格式、Clippy、單元測試、release 建置與命令列輸出檢查。
+
+## 開發導覽
+
+[專案架構與程式流程](agents/architecture/README.md) · [Agent 開發規則](AGENTS.md) · [專案待辦](TODO.md)

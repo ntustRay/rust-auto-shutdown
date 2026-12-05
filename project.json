@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 1,
+  "kind": "desktop-app",
+  "entrypoints": [
+    {
+      "path": "src/main.rs",
+      "purpose": "分派桌面視窗及每週排程提醒"
+    },
+    {
+      "path": "src/lib.rs",
+      "purpose": "倒數、延後與模式判斷"
+    },
+    {
+      "path": "src/schedule.rs",
+      "purpose": "每週排程保存、提醒與執行紀錄"
+    },
+    {
+      "path": "src/shutdown.rs",
+      "purpose": "平台關機實作"
+    },
+    {
+      "path": "agents/architecture/README.md",
+      "purpose": "專案架構、主要流程與修改入口"
+    }
+  ],
+  "commands": {
+    "format": "cargo fmt --all -- --check",
+    "clippy": "cargo clippy --all-targets --locked -- -D warnings",
+    "test": "cargo test --locked",
+    "build": "cargo build --release --locked"
+  }
+}
